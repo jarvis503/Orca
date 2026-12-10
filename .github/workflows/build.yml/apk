@@ -1,0 +1,160 @@
+name: Build Orca APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify signing keystore
+        run: keytool -list -keystore orca-personal.jks -storepass orca-personal-key
+
+      - name: Download filter lists
+        run: |
+          mkdir -p app/src/main/assets/filters
+          DATE_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SOURCES_FILE="app/src/main/assets/filters/SOURCES.txt"
+          : > "$SOURCES_FILE"
+
+          download_required() {
+            local name="$1"
+            local url="$2"
+            local dest="app/src/main/assets/filters/$name"
+            curl -fsSL --retry 3 --max-time 120 "$url" -o "$dest"
+            local size
+            size=$(wc -c < "$dest")
+            if [ "$size" -lt 102400 ]; then
+              echo "Error: $name is smaller than 100 KB ($size bytes)"
+              exit 1
+            fi
+            echo "$name <- $url (downloaded $DATE_UTC, $size bytes)" >> "$SOURCES_FILE"
+          }
+
+          download_optional() {
+            local name="$1"
+            local url="$2"
+            local dest="app/src/main/assets/filters/$name"
+            if curl -fsSL --retry 3 --max-time 120 "$url" -o "$dest" && [ -s "$dest" ]; then
+              local size
+              size=$(wc -c < "$dest")
+              echo "$name <- $url (downloaded $DATE_UTC, $size bytes)" >> "$SOURCES_FILE"
+            else
+              rm -f "$dest"
+              echo "::warning::Failed to download optional filter list $name ($url); continuing build."
+              echo "$name <- $url (FAILED on $DATE_UTC)" >> "$SOURCES_FILE"
+            fi
+          }
+
+          download_required "easylist.txt" "https://easylist.to/easylist/easylist.txt"
+          download_required "easyprivacy.txt" "https://easylist.to/easylist/easyprivacy.txt"
+          download_optional "ubo-unbreak.txt" "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt"
+          download_optional "cookies.txt" "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/orca_adblock
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk
+
+      - name: Build Rust adblock library
+        working-directory: rust/orca_adblock
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "${ANDROID_NDK_LATEST_HOME}" ]; then
+              export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
+            else
+              SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+              NDK_DIR=""
+              if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/ndk" ]; then
+                NDK_DIR=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1 || true)
+              fi
+              if [ -n "$NDK_DIR" ]; then
+                export ANDROID_NDK_HOME="$NDK_DIR"
+              else
+                if [ -z "$SDK_ROOT" ]; then
+                  echo "Error: ANDROID_HOME/ANDROID_SDK_ROOT not set and no Android NDK found."
+                  exit 1
+                fi
+                (yes 2>/dev/null || true) | sdkmanager --install "ndk;26.3.11579264" >/dev/null
+                export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/26.3.11579264"
+              fi
+            fi
+          fi
+          echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -p 28 -o ../../app/src/main/jniLibs build --release
+
+      - name: Verify native libraries
+        run: |
+          for abi in arm64-v8a armeabi-v7a; do
+            so_path="app/src/main/jniLibs/$abi/liborca_adblock.so"
+            if [ ! -f "$so_path" ]; then
+              echo "Error: missing $so_path"
+              exit 1
+            fi
+            ls -lh "$so_path"
+          done
+
+      - name: Build Debug and Release APKs
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleRelease -PorcaVersionCode=${{ github.run_number }}
+
+      - name: Report APK sizes and largest entries
+        run: |
+          ls -lh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release.apk
+          echo "=== Top 15 largest files in release APK ==="
+          unzip -l app/build/outputs/apk/release/app-release.apk | awk 'NR>3 && $4!="" && $1~/^[0-9]+$/ {print $1, $4}' | sort -nr | head -n 15
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: orca-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: orca-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish Release APK to latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk orca-release.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest orca-release.apk --clobber
+          else
+            gh release create latest orca-release.apk --title "Orca Latest" --notes "Latest automatic build of Orca." --prerelease
+          fi
