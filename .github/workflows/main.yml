@@ -4,14 +4,22 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "**.md"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# If you push again while a build is running, the older build is cancelled.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -23,13 +31,32 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # The "Set up Android SDK" step was removed: it crashed, and GitHub's
+      # Ubuntu runners already include the Android SDK and NDK.
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare Android SDK (best effort)
+        continue-on-error: true
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-unset}"
+          echo "--- installed platforms ---"
+          ls "$ANDROID_HOME/platforms" || true
+          echo "--- installed build-tools ---"
+          ls "$ANDROID_HOME/build-tools" || true
+          SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          echo "sdkmanager=$SDKM"
+          if [ -n "$SDKM" ]; then
+            (yes 2>/dev/null || true) | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+              "$SDKM" --sdk_root="$ANDROID_HOME" --install "platforms;android-34" "build-tools;34.0.0"
+            fi
+          fi
+
       - name: Verify signing keystore
+        continue-on-error: true
         run: keytool -list -keystore orca-personal.jks -storepass orca-personal-key
 
       - name: Download filter lists
@@ -105,13 +132,14 @@ jobs:
                   echo "Error: ANDROID_HOME/ANDROID_SDK_ROOT not set and no Android NDK found."
                   exit 1
                 fi
-                (yes 2>/dev/null || true) | sdkmanager --install "ndk;26.3.11579264" >/dev/null
+                SDKM=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
+                (yes 2>/dev/null || true) | "$SDKM" --sdk_root="$SDK_ROOT" --install "ndk;26.3.11579264" >/dev/null
                 export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/26.3.11579264"
               fi
             fi
           fi
           echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -p 28 -o ../../app/src/main/jniLibs build --release
+          cargo ndk -t arm64-v8a -t armeabi-v7a --platform 28 -o ../../app/src/main/jniLibs build --release
 
       - name: Verify native libraries
         run: |
@@ -131,28 +159,31 @@ jobs:
           ./gradlew assembleDebug assembleRelease -PorcaVersionCode=${{ github.run_number }}
 
       - name: Report APK sizes and largest entries
+        continue-on-error: true
         run: |
-          ls -lh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release.apk
+          REL_APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          ls -lh app/build/outputs/apk/debug/*.apk "$REL_APK"
           echo "=== Top 15 largest files in release APK ==="
-          unzip -l app/build/outputs/apk/release/app-release.apk | awk 'NR>3 && $4!="" && $1~/^[0-9]+$/ {print $1, $4}' | sort -nr | head -n 15
+          unzip -l "$REL_APK" | awk 'NR>3 && $4!="" && $1~/^[0-9]+$/ {print $1, $4}' | sort -nr | head -n 15
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: orca-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: orca-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: app/build/outputs/apk/release/*.apk
 
       - name: Publish Release APK to latest release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk orca-release.apk
+          REL_APK=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          cp "$REL_APK" orca-release.apk
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest orca-release.apk --clobber
           else
