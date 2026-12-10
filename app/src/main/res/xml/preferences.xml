@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="@string/pref_cat_general">
+        <ListPreference
+            android:defaultValue="google"
+            android:entries="@array/search_engine_names"
+            android:entryValues="@array/search_engine_values"
+            android:key="search_engine"
+            android:summary="%s"
+            android:title="@string/pref_search_engine" />
+
+        <ListPreference
+            android:defaultValue="system"
+            android:entries="@array/dark_mode_names"
+            android:entryValues="@array/dark_mode_values"
+            android:key="dark_mode"
+            android:summary="%s"
+            android:title="@string/pref_dark_mode" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_cat_pages">
+        <ListPreference
+            android:defaultValue="100"
+            android:entries="@array/text_zoom_names"
+            android:entryValues="@array/text_zoom_values"
+            android:key="text_zoom"
+            android:summary="%s"
+            android:title="@string/pref_text_size" />
+
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="desktop_site"
+            android:title="@string/pref_desktop_site" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_cat_video">
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="pip_enabled"
+            android:title="@string/pref_pip" />
+
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="block_av1"
+            android:summary="@string/pref_block_av1_summary"
+            android:title="@string/pref_block_av1" />
+
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="use_h264_only"
+            android:summary="@string/pref_use_h264_only_summary"
+            android:title="@string/pref_use_h264_only" />
+
+        <ListPreference
+            android:defaultValue="720"
+            android:entries="@array/youtube_quality_names"
+            android:entryValues="@array/youtube_quality_values"
+            android:key="youtube_quality"
+            android:summary="@string/pref_youtube_quality_summary"
+            android:title="@string/pref_youtube_quality" />
+
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="background_playback"
+            android:summary="@string/pref_background_playback_summary"
+            android:title="@string/pref_background_playback" />
+
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="fullscreen_landscape"
+            android:summary="@string/pref_fullscreen_landscape_summary"
+            android:title="@string/pref_fullscreen_landscape" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_cat_adblock">
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="adblock_enabled"
+            android:title="@string/pref_adblock_enabled" />
+
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="block_youtube_ads"
+            android:summary="@string/pref_block_youtube_ads_summary"
+            android:title="@string/pref_block_youtube_ads" />
+
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="adblock_auto_update"
+            android:summary="@string/pref_adblock_auto_update_summary"
+            android:title="@string/pref_adblock_auto_update" />
+
+        <Preference
+            android:key="adblock_update_now"
+            android:title="@string/pref_adblock_update_now" />
+
+        <Preference
+            android:key="adblock_filter_lists_info"
+            android:selectable="false"
+            android:title="@string/pref_adblock_filter_lists" />
+
+        <SwitchPreference
+            android:defaultValue="true"
+            android:key="redirect_guard_enabled"
+            android:summary="@string/pref_redirect_guard_summary"
+            android:title="@string/pref_redirect_guard" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_cat_privacy">
+        <Preference
+            android:key="clear_browsing_data"
+            android:title="@string/pref_clear_data" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_cat_memory">
+        <ListPreference
+            android:defaultValue="700"
+            android:entries="@array/memory_limit_names"
+            android:entryValues="@array/memory_limit_values"
+            android:key="memory_limit_mb"
+            android:summary="@string/pref_memory_limit_summary"
+            android:title="@string/pref_memory_limit" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_cat_about">
+        <Preference
+            android:key="about_orca"
+            android:selectable="false"
+            android:title="@string/app_name" />
+    </PreferenceCategory>
+
+</PreferenceScreen>
