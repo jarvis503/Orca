@@ -9,6 +9,7 @@ import android.net.http.SslError
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -25,13 +26,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class BrowserTab(
     val id: String,
     initialUrl: String = UrlResolver.DEFAULT_HOME_URL,
     initialTitle: String = "",
-    private val isIncognito: Boolean = false
+    private val isIncognito: Boolean = false,
+    private var loadInitialUrl: Boolean = true,
+    val openerTabId: String? = null
 ) {
 
     interface Listener {
@@ -61,11 +65,30 @@ class BrowserTab(
             referer: String
         )
         fun onSuspiciousNavigation(tab: BrowserTab, prompt: GuardPrompt)
+        fun onCreateTabWindowRequested(openerTab: BrowserTab, resultMsg: Message): Boolean
+        fun onCloseWindowRequested(tab: BrowserTab)
     }
 
     sealed class GuardPrompt {
-        data class Redirect(val url: String, val host: String) : GuardPrompt()
-        data class ExternalApp(val intent: Intent, val scheme: String) : GuardPrompt()
+        abstract val silenceKey: String
+
+        data class Redirect(
+            val url: String,
+            val host: String,
+            override val silenceKey: String
+        ) : GuardPrompt()
+
+        data class PopupWindow(
+            val url: String,
+            val host: String,
+            override val silenceKey: String
+        ) : GuardPrompt()
+
+        data class ExternalApp(
+            val intent: Intent,
+            val scheme: String,
+            override val silenceKey: String
+        ) : GuardPrompt()
     }
 
     var url: String = initialUrl
@@ -87,6 +110,10 @@ class BrowserTab(
     var lastUsedOrder: Long = 0L
 
     private val blockedCount = AtomicInteger(0)
+    private val redirectBlockedCount = AtomicInteger(0)
+    private val silencedTargetsUntil = HashMap<String, Long>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val tempPopupCleanups = mutableListOf<() -> Unit>()
 
     private var listener: Listener? = null
     private var inFullscreen: Boolean = false
@@ -127,9 +154,13 @@ class BrowserTab(
         val restored = if (state != null) wv.restoreState(state) else null
         if (restored == null) {
             hasLoadedPage = false
-            wv.loadUrl(url)
+            if (loadInitialUrl && url.isNotEmpty()) {
+                wv.loadUrl(url)
+            }
+            loadInitialUrl = true
         } else {
             hasLoadedPage = true
+            loadInitialUrl = true
             notifyNavigationState()
         }
         return wv
@@ -146,9 +177,7 @@ class BrowserTab(
         settings.setSupportZoom(true)
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
-        // Pop-up / new-window guard: keep multiple windows disabled; real window.open()
-        // pop-ups that need a second window (onCreateWindow) are not handled yet.
-        settings.setSupportMultipleWindows(false)
+        settings.setSupportMultipleWindows(true)
         if (isIncognito) {
             @Suppress("DEPRECATION")
             settings.saveFormData = false
@@ -200,6 +229,7 @@ class BrowserTab(
                     if (req.isForMainFrame) {
                         pageUrl = reqUrl
                         blockedCount.set(0)
+                        redirectBlockedCount.set(0)
                         return null
                     }
 
@@ -243,6 +273,7 @@ class BrowserTab(
                     url = newUrl
                     pageUrl = newUrl
                     hasLoadedPage = true
+                    clearSilencedTargets()
                     listener?.onUrlChanged(this@BrowserTab, newUrl)
                 }
                 listener?.onProgressChanged(this@BrowserTab, progress, true)
@@ -360,6 +391,23 @@ class BrowserTab(
 
             override fun onHideCustomView() {
                 hideFullscreenInternal()
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val msg = resultMsg ?: return false
+                val ctx = view?.context ?: return false
+                return handleCreateWindow(ctx, isUserGesture, msg)
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                if (window === webView) {
+                    listener?.onCloseWindowRequested(this@BrowserTab)
+                }
             }
         }
     }
@@ -510,17 +558,42 @@ class BrowserTab(
                 AdBlock.isThirdParty(targetUri.host, currentPageHost) &&
                 !touchedRecently
             if (shouldPrompt) {
-                val displayHost = targetUri.host ?: targetUrl
-                listener?.onSuspiciousNavigation(
-                    this@BrowserTab,
-                    GuardPrompt.Redirect(targetUrl, displayHost)
-                )
+                promptOrSilenceRedirect(targetUrl, targetUri.host, isPopup = false)
                 return true
             }
             isShowingErrorPage = false
             return false
         }
 
+        return handleExternalScheme(
+            context = context,
+            targetUrl = targetUrl,
+            targetUri = targetUri,
+            scheme = scheme,
+            guardActive = guardActive,
+            allowWithoutPromptWhenTouched = touchedRecently,
+            isPopup = false,
+            fallbackCrossSiteCheck = { fallbackUri ->
+                guardActive &&
+                    !req.hasGesture() &&
+                    !req.isRedirect &&
+                    hasLoadedPage &&
+                    AdBlock.isThirdParty(fallbackUri.host, currentPageHost) &&
+                    !touchedRecently
+            }
+        )
+    }
+
+    private fun handleExternalScheme(
+        context: Context,
+        targetUrl: String,
+        targetUri: Uri,
+        scheme: String,
+        guardActive: Boolean,
+        allowWithoutPromptWhenTouched: Boolean,
+        isPopup: Boolean,
+        fallbackCrossSiteCheck: (Uri) -> Boolean
+    ): Boolean {
         if (scheme == "mailto" || scheme == "tel") {
             val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
@@ -528,13 +601,10 @@ class BrowserTab(
             if (intent.resolveActivity(context.packageManager) == null) {
                 return true
             }
-            if (!guardActive || touchedRecently) {
+            if (!guardActive || allowWithoutPromptWhenTouched) {
                 launchExternalIntentSafely(context, intent)
             } else {
-                listener?.onSuspiciousNavigation(
-                    this@BrowserTab,
-                    GuardPrompt.ExternalApp(intent, scheme)
-                )
+                promptOrSilenceExternalApp(intent, scheme)
             }
             return true
         }
@@ -553,10 +623,7 @@ class BrowserTab(
                 if (!guardActive) {
                     launchExternalIntentSafely(context, parsed)
                 } else {
-                    listener?.onSuspiciousNavigation(
-                        this@BrowserTab,
-                        GuardPrompt.ExternalApp(parsed, scheme)
-                    )
+                    promptOrSilenceExternalApp(parsed, scheme)
                 }
                 return true
             }
@@ -570,17 +637,8 @@ class BrowserTab(
                 }
                 val fallbackScheme = fallbackUri?.scheme?.lowercase(Locale.US)
                 if (fallbackScheme == "http" || fallbackScheme == "https") {
-                    val fallbackCrossSite = guardActive &&
-                        !req.hasGesture() &&
-                        !req.isRedirect &&
-                        hasLoadedPage &&
-                        AdBlock.isThirdParty(fallbackUri.host, currentPageHost) &&
-                        !touchedRecently
-                    if (fallbackCrossSite) {
-                        listener?.onSuspiciousNavigation(
-                            this@BrowserTab,
-                            GuardPrompt.Redirect(fallbackUrl, fallbackUri.host ?: fallbackUrl)
-                        )
+                    if (fallbackCrossSiteCheck(fallbackUri)) {
+                        promptOrSilenceRedirect(fallbackUrl, fallbackUri.host, isPopup = isPopup)
                     } else {
                         webView?.post { loadApprovedUrl(fallbackUrl) }
                     }
@@ -598,12 +656,206 @@ class BrowserTab(
         if (!guardActive) {
             launchExternalIntentSafely(context, customIntent)
         } else {
-            listener?.onSuspiciousNavigation(
-                this@BrowserTab,
-                GuardPrompt.ExternalApp(customIntent, scheme)
-            )
+            promptOrSilenceExternalApp(customIntent, scheme)
         }
         return true
+    }
+
+    private fun handleCreateWindow(
+        context: Context,
+        isUserGesture: Boolean,
+        resultMsg: Message
+    ): Boolean {
+        val guardActive = AdBlock.isRedirectGuardActiveForSite(currentHost())
+        val allowDirectTab = !guardActive || (isUserGesture && !AdBlock.strictPopupMode)
+        if (allowDirectTab) {
+            return listener?.onCreateTabWindowRequested(this, resultMsg) == true
+        }
+        return capturePopupDestination(context, resultMsg)
+    }
+
+    private fun capturePopupDestination(
+        context: Context,
+        resultMsg: Message
+    ): Boolean {
+        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+        val tempWv = WebView(context).apply {
+            settings.javaScriptEnabled = false
+            settings.setSupportMultipleWindows(false)
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            if (isIncognito) {
+                @Suppress("DEPRECATION")
+                settings.saveFormData = false
+            }
+        }
+
+        val completed = AtomicBoolean(false)
+        lateinit var cleanup: () -> Unit
+        val timeoutRunnable = Runnable {
+            if (!completed.compareAndSet(false, true)) return@Runnable
+            synchronized(tempPopupCleanups) { tempPopupCleanups.remove(cleanup) }
+            redirectBlockedCount.incrementAndGet()
+            destroyTempPopupWebView(tempWv)
+        }
+        cleanup = {
+            if (completed.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(timeoutRunnable)
+                destroyTempPopupWebView(tempWv)
+            }
+        }
+
+        fun finishWithUrl(capturedUrl: String) {
+            if (!completed.compareAndSet(false, true)) return
+            mainHandler.removeCallbacks(timeoutRunnable)
+            synchronized(tempPopupCleanups) { tempPopupCleanups.remove(cleanup) }
+            mainHandler.post { destroyTempPopupWebView(tempWv) }
+
+            val capturedUri = try {
+                Uri.parse(capturedUrl)
+            } catch (_: Exception) {
+                null
+            }
+            val scheme = capturedUri?.scheme?.lowercase(Locale.US)
+            if (scheme == null) {
+                redirectBlockedCount.incrementAndGet()
+                return
+            }
+            if (scheme == "http" || scheme == "https") {
+                promptOrSilenceRedirect(capturedUrl, capturedUri.host, isPopup = true)
+                return
+            }
+            handleExternalScheme(
+                context = context,
+                targetUrl = capturedUrl,
+                targetUri = capturedUri,
+                scheme = scheme,
+                guardActive = true,
+                allowWithoutPromptWhenTouched = false,
+                isPopup = true,
+                fallbackCrossSiteCheck = { true }
+            )
+        }
+
+        tempWv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val reqUrl = request?.url?.toString()
+                if (!reqUrl.isNullOrBlank() && reqUrl != "about:blank") {
+                    finishWithUrl(reqUrl)
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                if (!startedUrl.isNullOrBlank() && startedUrl != "about:blank") {
+                    view?.stopLoading()
+                    finishWithUrl(startedUrl)
+                }
+            }
+        }
+
+        synchronized(tempPopupCleanups) { tempPopupCleanups.add(cleanup) }
+        mainHandler.postDelayed(timeoutRunnable, TEMP_POPUP_TIMEOUT_MS)
+        transport.webView = tempWv
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    private fun destroyTempPopupWebView(wv: WebView) {
+        try {
+            wv.stopLoading()
+            wv.webChromeClient = null
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cleanupTempPopups() {
+        val cleanups = synchronized(tempPopupCleanups) {
+            val copy = tempPopupCleanups.toList()
+            tempPopupCleanups.clear()
+            copy
+        }
+        for (cleanup in cleanups) {
+            cleanup()
+        }
+    }
+
+    private fun promptOrSilenceRedirect(
+        targetUrl: String,
+        host: String?,
+        isPopup: Boolean
+    ) {
+        val silenceKey = silenceKeyForUrl(targetUrl, host)
+        if (isTargetSilenced(silenceKey)) {
+            redirectBlockedCount.incrementAndGet()
+            return
+        }
+        val displayHost = AdBlock.normalizeHost(host).ifEmpty { targetUrl }
+        val prompt = if (isPopup) {
+            GuardPrompt.PopupWindow(targetUrl, displayHost, silenceKey)
+        } else {
+            GuardPrompt.Redirect(targetUrl, displayHost, silenceKey)
+        }
+        listener?.onSuspiciousNavigation(this, prompt)
+    }
+
+    private fun promptOrSilenceExternalApp(intent: Intent, scheme: String) {
+        val silenceKey = silenceKeyForIntent(intent, scheme)
+        if (isTargetSilenced(silenceKey)) {
+            redirectBlockedCount.incrementAndGet()
+            return
+        }
+        listener?.onSuspiciousNavigation(
+            this,
+            GuardPrompt.ExternalApp(intent, scheme, silenceKey)
+        )
+    }
+
+    private fun silenceKeyForUrl(url: String, host: String?): String {
+        val normalized = AdBlock.normalizeHost(host)
+        return normalized.ifEmpty { url.lowercase(Locale.US) }
+    }
+
+    private fun silenceKeyForIntent(intent: Intent, scheme: String): String {
+        val host = intent.data?.host?.let { AdBlock.normalizeHost(it) }.orEmpty()
+        return if (host.isNotEmpty()) "app:$scheme:$host" else "app:$scheme"
+    }
+
+    fun getRedirectBlockedCount(): Int = redirectBlockedCount.get()
+
+    fun incrementRedirectBlockedCount() {
+        redirectBlockedCount.incrementAndGet()
+    }
+
+    fun silenceTargetFor60s(silenceKey: String) {
+        if (silenceKey.isEmpty()) return
+        val until = SystemClock.elapsedRealtime() + SILENCE_WINDOW_MS
+        synchronized(silencedTargetsUntil) {
+            silencedTargetsUntil[silenceKey] = until
+        }
+    }
+
+    fun isTargetSilenced(silenceKey: String): Boolean {
+        if (silenceKey.isEmpty()) return false
+        val now = SystemClock.elapsedRealtime()
+        synchronized(silencedTargetsUntil) {
+            val until = silencedTargetsUntil[silenceKey] ?: return false
+            if (now < until) return true
+            silencedTargetsUntil.remove(silenceKey)
+            return false
+        }
+    }
+
+    private fun clearSilencedTargets() {
+        synchronized(silencedTargetsUntil) {
+            silencedTargetsUntil.clear()
+        }
     }
 
     private fun launchExternalIntentSafely(context: Context, intent: Intent) {
@@ -670,6 +922,7 @@ class BrowserTab(
     }
 
     fun suspend() {
+        cleanupTempPopups()
         isPlayingMedia = false
         BackgroundPlayback.onTabClosedOrDestroyed(this)
         val wv = webView ?: return
@@ -699,6 +952,7 @@ class BrowserTab(
     }
 
     fun destroy() {
+        cleanupTempPopups()
         isPlayingMedia = false
         BackgroundPlayback.onTabClosedOrDestroyed(this)
         hideFullscreenInternal()
@@ -826,6 +1080,8 @@ class BrowserTab(
         private const val YOUTUBE_JS_NAME = "OrcaYt"
         private const val MEDIA_JS_NAME = "OrcaMedia"
         private const val TOUCH_WINDOW_MS = 10_000L
+        private const val SILENCE_WINDOW_MS = 60_000L
+        private const val TEMP_POPUP_TIMEOUT_MS = 3_000L
 
         // 1x1 transparent GIF for blocked third-party image requests.
         private val EMPTY_GIF_BYTES = byteArrayOf(

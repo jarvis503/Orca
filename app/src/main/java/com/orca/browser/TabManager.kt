@@ -25,19 +25,59 @@ class TabManager(
         url: String = UrlResolver.homeUrl(context),
         title: String = ""
     ): BrowserTab? {
+        return createAndSelectTab(
+            initialUrl = url,
+            initialTitle = title,
+            loadInitialUrl = true,
+            openerTabId = null
+        )
+    }
+
+    fun openWindowTab(openerTabId: String): BrowserTab? {
+        return createAndSelectTab(
+            initialUrl = "",
+            initialTitle = "",
+            loadInitialUrl = false,
+            openerTabId = openerTabId
+        )
+    }
+
+    private fun createAndSelectTab(
+        initialUrl: String,
+        initialTitle: String,
+        loadInitialUrl: Boolean,
+        openerTabId: String?
+    ): BrowserTab? {
         if (_tabs.size >= MAX_TABS) {
             return null
         }
         val tab = BrowserTab(
             id = UUID.randomUUID().toString(),
-            initialUrl = url,
-            initialTitle = title,
-            isIncognito = isIncognito
+            initialUrl = initialUrl,
+            initialTitle = initialTitle,
+            isIncognito = isIncognito,
+            loadInitialUrl = loadInitialUrl,
+            openerTabId = openerTabId
         )
         _tabs.add(tab)
         val selected = selectTab(_tabs.lastIndex)
         publishNormalTabCounts()
         return selected
+    }
+
+    fun closeWindowTab(target: BrowserTab): BrowserTab? {
+        val index = _tabs.indexOfFirst { it === target }
+        if (index == -1) return activeTab
+        val openerId = target.openerTabId
+        val wasActive = (index == activeIndex)
+        val next = closeTab(index)
+        if (wasActive && next != null && openerId != null) {
+            val openerIndex = _tabs.indexOfFirst { it.id == openerId }
+            if (openerIndex in _tabs.indices) {
+                return selectTab(openerIndex)
+            }
+        }
+        return next
     }
 
     fun restoreSession(session: SessionStore.SavedSession?) {

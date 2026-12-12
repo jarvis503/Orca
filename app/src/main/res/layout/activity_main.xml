@@ -185,14 +185,16 @@
                 android:layout_gravity="bottom|center_horizontal"
                 android:background="?android:attr/colorBackground"
                 android:clickable="true"
-                android:elevation="6dp"
-                android:focusable="true"
+                android:elevation="4dp"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
                 android:gravity="center_vertical"
+                android:minHeight="48dp"
                 android:orientation="horizontal"
                 android:paddingStart="12dp"
-                android:paddingTop="8dp"
-                android:paddingEnd="8dp"
-                android:paddingBottom="8dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="4dp"
                 android:visibility="gone">
 
                 <TextView
@@ -201,10 +203,11 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
-                    android:maxLines="2"
+                    android:maxLines="1"
                     android:paddingEnd="8dp"
+                    android:singleLine="true"
                     android:textColor="?android:attr/textColorPrimary"
-                    android:textSize="13sp" />
+                    android:textSize="14sp" />
 
                 <LinearLayout
                     android:id="@+id/guard_buttons_row"
@@ -218,7 +221,9 @@
                         style="?android:attr/buttonBarButtonStyle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:focusable="false"
                         android:minWidth="0dp"
+                        android:minHeight="36dp"
                         android:paddingStart="10dp"
                         android:paddingEnd="10dp"
                         android:textSize="13sp" />
@@ -228,7 +233,9 @@
                         style="?android:attr/buttonBarButtonStyle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:focusable="false"
                         android:minWidth="0dp"
+                        android:minHeight="36dp"
                         android:paddingStart="10dp"
                         android:paddingEnd="10dp"
                         android:text="@string/guard_open"

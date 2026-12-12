@@ -21,9 +21,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.os.Process
 import android.os.StrictMode
 import android.util.Rational
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -87,7 +89,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
             if (pendingGuardPrompt == null) return
             guardSecondsLeft--
             if (guardSecondsLeft <= 0) {
-                dismissGuardBar()
+                dismissGuardBar(recordAsBlocked = true)
             } else {
                 guardDontOpen.text = getString(R.string.guard_dont_open, guardSecondsLeft)
                 guardHandler.postDelayed(this, 1000L)
@@ -151,6 +153,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
 
         bindViews()
         initChipBackgrounds()
+        initGuardBarBackground()
         BackgroundPlayback.attachHost(this, isIncognito, this)
         AdBlock.init(this, isIncognito)
 
@@ -237,6 +240,30 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
         }
     }
 
+    private fun initGuardBarBackground() {
+        val tv = TypedValue()
+        val resolved = theme.resolveAttribute(android.R.attr.colorBackground, tv, true)
+        val baseColor = if (resolved &&
+            tv.type >= TypedValue.TYPE_FIRST_COLOR_INT &&
+            tv.type <= TypedValue.TYPE_LAST_COLOR_INT
+        ) {
+            tv.data
+        } else if (appliedDarkTheme) {
+            0xFF121212.toInt()
+        } else {
+            0xFFFFFFFF.toInt()
+        }
+        val translucentBg = (baseColor and 0x00FFFFFF) or 0xEB000000.toInt()
+        val density = resources.displayMetrics.density
+        val strokeWidth = (1f * density).toInt().coerceAtLeast(1)
+        guardBar.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 8f * density
+            setColor(translucentBg)
+            setStroke(strokeWidth, 0x33888888)
+        }
+    }
+
     private fun setupControls() {
         btnNewTab.setOnClickListener {
             openNewTab(UrlResolver.homeUrl(this), focusAddressBar = true)
@@ -267,7 +294,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
             tabManager.activeTab?.loadUrl(UrlResolver.homeUrl(this))
         }
 
-        guardDontOpen.setOnClickListener { dismissGuardBar() }
+        guardDontOpen.setOnClickListener { dismissGuardBar(recordAsBlocked = true) }
         guardOpen.setOnClickListener { openPendingGuardNavigation() }
 
         btnShield.setOnClickListener { showShieldDialog() }
@@ -462,6 +489,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
         val host = AdBlock.normalizeHost(activeTab.currentHost())
         val displayHost = host.ifEmpty { activeTab.url }
         val count = activeTab.getBlockedCount()
+        val redirectsBlocked = activeTab.getRedirectBlockedCount()
         val globalEnabled = AdBlock.enabled
         val allowlisted = AdBlock.isSiteAllowlisted(host)
 
@@ -473,6 +501,8 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
 
         val message = buildString {
             append(getString(R.string.shield_blocked_count, count))
+            append("\n")
+            append(getString(R.string.shield_redirects_blocked, redirectsBlocked))
             append("\n")
             append(getString(R.string.shield_engine, AdBlock.activeEngineName()))
             append("\n")
@@ -1088,8 +1118,12 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
 
         val barParams = guardBar.layoutParams as FrameLayout.LayoutParams
         barParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        val edgeMargin = ResponsiveUi.dp(this, 8)
+        barParams.bottomMargin = edgeMargin
         if (compact) {
             barParams.width = ViewGroup.LayoutParams.MATCH_PARENT
+            barParams.leftMargin = edgeMargin
+            barParams.rightMargin = edgeMargin
             guardBar.orientation = LinearLayout.VERTICAL
             guardMessage.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1114,6 +1148,8 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
             )
         } else {
             barParams.width = ResponsiveUi.dp(this, ResponsiveUi.MAX_GUARD_BAR_WIDTH_DP)
+            barParams.leftMargin = 0
+            barParams.rightMargin = 0
             guardBar.orientation = LinearLayout.HORIZONTAL
             guardMessage.layoutParams = LinearLayout.LayoutParams(
                 0,
@@ -1169,7 +1205,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
 
     override fun onPause() {
         memoryGuard?.stop()
-        dismissGuardBar()
+        dismissGuardBar(immediate = true)
         val active = tabManager.activeTab
         val inPip = isInPictureInPictureMode
         val keepPlayingInBackground = !inPip &&
@@ -1191,7 +1227,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
     }
 
     override fun onStop() {
-        dismissGuardBar()
+        dismissGuardBar(immediate = true)
         if (!isInPictureInPictureMode && tabManager.activeTab?.isFullscreen() == true) {
             tabManager.activeTab?.exitFullscreen()
         }
@@ -1222,7 +1258,7 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
         restoreDefaultOrientation()
         memoryGuard?.destroy()
         memoryGuard = null
-        dismissGuardBar()
+        dismissGuardBar(immediate = true)
         guardHandler.removeCallbacksAndMessages(null)
         if (isFinishing) {
             BackgroundPlayback.onActivityFinishingOrDestroying()
@@ -1243,8 +1279,18 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
         guardHandler.post {
             if (isFinishing || isDestroyed) return@post
             if (tab !== tabManager.activeTab) return@post
-            if (tab.isFullscreen() || fullscreenContainer.visibility == View.VISIBLE) return@post
-            if (pendingGuardPrompt != null) return@post
+            if (tab.isFullscreen() || fullscreenContainer.visibility == View.VISIBLE) {
+                tab.incrementRedirectBlockedCount()
+                return@post
+            }
+            if (pendingGuardPrompt != null) {
+                tab.incrementRedirectBlockedCount()
+                return@post
+            }
+            if (tab.isTargetSilenced(prompt.silenceKey)) {
+                tab.incrementRedirectBlockedCount()
+                return@post
+            }
 
             pendingGuardTab = tab
             pendingGuardPrompt = prompt
@@ -1252,25 +1298,82 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
             guardMessage.text = when (prompt) {
                 is BrowserTab.GuardPrompt.Redirect ->
                     getString(R.string.guard_redirect_message, prompt.host)
+                is BrowserTab.GuardPrompt.PopupWindow ->
+                    getString(R.string.guard_redirect_message, prompt.host)
                 is BrowserTab.GuardPrompt.ExternalApp ->
                     getString(R.string.guard_open_app_message)
             }
             guardDontOpen.text = getString(R.string.guard_dont_open, guardSecondsLeft)
-            guardBar.visibility = View.VISIBLE
+            showGuardBarAnimated()
             guardHandler.removeCallbacks(guardTickRunnable)
             guardHandler.postDelayed(guardTickRunnable, 1000L)
+        }
+    }
+
+    override fun onCreateTabWindowRequested(
+        openerTab: BrowserTab,
+        resultMsg: Message
+    ): Boolean {
+        if (isFinishing || isDestroyed) return false
+        if (openerTab !== tabManager.activeTab) return false
+        if (tabManager.tabs.size >= TabManager.MAX_TABS) {
+            Toast.makeText(this, R.string.tab_limit_reached, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        dismissGuardBar()
+        BackgroundPlayback.onTabSwitchedAway(tabManager.activeTab)
+        val created = tabManager.openWindowTab(openerTab.id) ?: return false
+        val newWebView = created.webView
+        val transport = resultMsg.obj as? WebView.WebViewTransport
+        if (newWebView == null || transport == null) {
+            tabManager.closeWindowTab(created)
+            syncUiForActiveTab(focusAddressBar = false)
+            return false
+        }
+        syncUiForActiveTab(focusAddressBar = false)
+        transport.webView = newWebView
+        resultMsg.sendToTarget()
+        saveSession()
+        return true
+    }
+
+    override fun onCloseWindowRequested(tab: BrowserTab) {
+        guardHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            if (tabManager.tabs.none { it === tab }) return@post
+            if (pendingGuardTab === tab) {
+                dismissGuardBar(immediate = true)
+            }
+            if (tab === tabManager.activeTab) {
+                BackgroundPlayback.onTabSwitchedAway(tab)
+                if (tab.isFullscreen()) {
+                    tab.exitFullscreen()
+                }
+            }
+            val nextTab = tabManager.closeWindowTab(tab)
+            if (isIncognito && nextTab == null) {
+                closeIncognito()
+                return@post
+            }
+            syncUiForActiveTab(focusAddressBar = false)
+            saveSession()
         }
     }
 
     private fun openPendingGuardNavigation() {
         val tab = pendingGuardTab
         val prompt = pendingGuardPrompt
-        dismissGuardBar()
+        dismissGuardBar(recordAsBlocked = false)
         if (prompt == null) return
         when (prompt) {
             is BrowserTab.GuardPrompt.Redirect -> {
                 if (tab != null && tab === tabManager.activeTab) {
                     tab.loadApprovedUrl(prompt.url)
+                }
+            }
+            is BrowserTab.GuardPrompt.PopupWindow -> {
+                if (tab == null || tab === tabManager.activeTab) {
+                    openNewTab(prompt.url, focusAddressBar = false)
                 }
             }
             is BrowserTab.GuardPrompt.ExternalApp -> {
@@ -1284,19 +1387,62 @@ open class MainActivity : Activity(), BrowserTab.Listener, BackgroundPlayback.Ho
         }
     }
 
-    private fun dismissGuardBar() {
+    private fun showGuardBarAnimated() {
+        guardBar.animate().cancel()
+        val offset = ResponsiveUi.dp(this, 16).toFloat()
+        guardBar.alpha = 0f
+        guardBar.translationY = offset
+        guardBar.visibility = View.VISIBLE
+        guardBar.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(GUARD_ANIM_MS)
+            .start()
+    }
+
+    private fun dismissGuardBar(
+        recordAsBlocked: Boolean = false,
+        immediate: Boolean = false
+    ) {
         guardHandler.removeCallbacks(guardTickRunnable)
+        val dismissedTab = pendingGuardTab
+        val dismissedPrompt = pendingGuardPrompt
         pendingGuardTab = null
         pendingGuardPrompt = null
         guardSecondsLeft = 0
-        if (::guardBar.isInitialized) {
-            guardBar.visibility = View.GONE
+
+        if (recordAsBlocked && dismissedTab != null && dismissedPrompt != null) {
+            dismissedTab.silenceTargetFor60s(dismissedPrompt.silenceKey)
+            dismissedTab.incrementRedirectBlockedCount()
         }
+
+        if (!::guardBar.isInitialized) return
+        guardBar.animate().cancel()
+        if (immediate || guardBar.visibility != View.VISIBLE) {
+            guardBar.visibility = View.GONE
+            guardBar.alpha = 1f
+            guardBar.translationY = 0f
+            return
+        }
+        val offset = ResponsiveUi.dp(this, 16).toFloat()
+        guardBar.animate()
+            .alpha(0f)
+            .translationY(offset)
+            .setDuration(GUARD_ANIM_MS)
+            .withEndAction {
+                if (pendingGuardPrompt == null) {
+                    guardBar.visibility = View.GONE
+                    guardBar.alpha = 1f
+                    guardBar.translationY = 0f
+                }
+            }
+            .start()
     }
 
     companion object {
         private var incognitoSuffixInitialized = false
         private const val DEFERRED_STARTUP_MS = 3_000L
+        private const val GUARD_ANIM_MS = 150L
 
         private const val REQUEST_HISTORY = 1001
         private const val REQUEST_STORAGE_PERMISSION = 1002

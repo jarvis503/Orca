@@ -65,6 +65,10 @@ object AdBlock {
         private set
 
     @Volatile
+    var strictPopupMode: Boolean = false
+        private set
+
+    @Volatile
     var blockAv1: Boolean = true
         private set
 
@@ -101,6 +105,7 @@ object AdBlock {
             incognitoMode = isIncognito
             enabled = Prefs.isAdBlockEnabled(appContext)
             redirectGuardEnabled = Prefs.isRedirectGuardEnabled(appContext)
+            strictPopupMode = Prefs.isStrictPopupMode(appContext)
             blockAv1 = Prefs.isBlockAv1Enabled(appContext)
             useH264Only = Prefs.isUseH264Only(appContext)
             blockYoutubeAds = Prefs.isBlockYoutubeAdsEnabled(appContext)
@@ -355,6 +360,7 @@ object AdBlock {
         if (!incognitoMode) {
             enabled = Prefs.isAdBlockEnabled(context)
             redirectGuardEnabled = Prefs.isRedirectGuardEnabled(context)
+            strictPopupMode = Prefs.isStrictPopupMode(context)
             blockAv1 = Prefs.isBlockAv1Enabled(context)
             useH264Only = Prefs.isUseH264Only(context)
             blockYoutubeAds = Prefs.isBlockYoutubeAdsEnabled(context)

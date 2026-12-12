@@ -105,6 +105,12 @@
             android:key="redirect_guard_enabled"
             android:summary="@string/pref_redirect_guard_summary"
             android:title="@string/pref_redirect_guard" />
+
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="strict_popup_mode"
+            android:summary="@string/pref_strict_popup_summary"
+            android:title="@string/pref_strict_popup" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_cat_privacy">

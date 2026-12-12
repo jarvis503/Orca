@@ -50,10 +50,13 @@
     <string name="filter_lists_not_updated_summary">Rust (adblock) \u00B7 not updated yet (using built-in lists)</string>
     <string name="filter_lists_updated_summary">Rust (adblock) \u00B7 updated %1$s</string>
     <string name="pref_redirect_guard">Redirect and pop-up guard</string>
-    <string name="pref_redirect_guard_summary">Ask before pages redirect you or open other apps</string>
+    <string name="pref_redirect_guard_summary">Ask before pages redirect you or open other sites or apps</string>
+    <string name="pref_strict_popup">Strict pop-up mode</string>
+    <string name="pref_strict_popup_summary">Also ask before pop-ups and new windows, even right after you tap</string>
     <string name="shield_redirect_guard_on">Redirect guard: on</string>
     <string name="shield_redirect_guard_off">Redirect guard: off</string>
-    <string name="guard_redirect_message">Redirect to %1$s</string>
+    <string name="shield_redirects_blocked">Redirects blocked on this page: %1$d</string>
+    <string name="guard_redirect_message">Open %1$s?</string>
     <string name="guard_open_app_message">Open another app?</string>
     <string name="guard_dont_open">Don\'t open (%1$d)</string>
     <string name="guard_open">Open</string>

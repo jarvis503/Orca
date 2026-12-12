@@ -24,6 +24,7 @@ object Prefs {
     const val KEY_ADBLOCK_UPDATE_NOW = "adblock_update_now"
     const val KEY_ADBLOCK_FILTER_LISTS_INFO = "adblock_filter_lists_info"
     const val KEY_REDIRECT_GUARD_ENABLED = "redirect_guard_enabled"
+    const val KEY_STRICT_POPUP_MODE = "strict_popup_mode"
     const val KEY_CLEAR_BROWSING_DATA = "clear_browsing_data"
     const val KEY_ABOUT_ORCA = "about_orca"
     private const val KEY_SHIELD_ALLOWLIST = "shield_allowlist"
@@ -145,6 +146,10 @@ object Prefs {
 
     fun isRedirectGuardEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(KEY_REDIRECT_GUARD_ENABLED, true)
+    }
+
+    fun isStrictPopupMode(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_STRICT_POPUP_MODE, false)
     }
 
     fun getFilterLastUpdateTime(context: Context): Long {
